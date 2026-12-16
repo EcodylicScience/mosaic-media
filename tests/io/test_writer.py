@@ -29,19 +29,36 @@ def test_writer_encodes_av1(tmp_path: Path) -> None:
     assert facts.pixel_format == "yuv420p"
 
 
+def _encode_noise(
+    output: Path,
+    *,
+    av1_crf: int = DEFAULT_AV1_CRF,
+    av1_preset: int = DEFAULT_AV1_PRESET,
+) -> bytes:
+    """Encode the same noise frames on every call and return the file's bytes."""
+    generator = numpy.random.default_rng(0)
+    frame = generator.integers(0, 256, (48, 64, 3), dtype=numpy.uint8)
+    with FFmpegVideoWriter(
+        output, 64, 48, av1_crf=av1_crf, av1_preset=av1_preset
+    ) as writer:
+        for _ in range(12):
+            writer.write(frame)
+    return output.read_bytes()
+
+
 def test_writer_quality_setting_reaches_the_encoder(tmp_path: Path) -> None:
     # Noise is what the rate setting cannot hide: a coarser rate has to show as a
     # much smaller file, and an ignored one leaves the two files equal.
-    generator = numpy.random.default_rng(0)
-    frame = generator.integers(0, 256, (48, 64, 3), dtype=numpy.uint8)
-    sizes: list[int] = []
-    for av1_crf in (10, 60):
-        output = tmp_path / f"crf{av1_crf}.mp4"
-        with FFmpegVideoWriter(output, 64, 48, av1_crf=av1_crf) as writer:
-            for _ in range(12):
-                writer.write(frame)
-        sizes.append(output.stat().st_size)
-    assert sizes[1] < sizes[0] / 2
+    fine = _encode_noise(tmp_path / "fine.mp4", av1_crf=10)
+    coarse = _encode_noise(tmp_path / "coarse.mp4", av1_crf=60)
+    assert len(coarse) < len(fine) / 2
+
+
+def test_writer_preset_reaches_the_encoder(tmp_path: Path) -> None:
+    # The encoder is deterministic here, so only the preset can tell these apart.
+    slow = _encode_noise(tmp_path / "slow.mp4", av1_preset=4)
+    fast = _encode_noise(tmp_path / "fast.mp4", av1_preset=12)
+    assert slow != fast
 
 
 def test_writer_roundtrip_counts_and_dimensions(
