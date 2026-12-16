@@ -231,7 +231,8 @@ class VideoReader:
             message = f"no video stream in {self._path}"
             raise MediaProbeError(message)
         stream = container.streams.video[0]
-        stream.thread_type = "AUTO"  # frame threading; the decode loop drains on EOF
+        # Frame threading; the decode loop drains on EOF.
+        stream.codec_context.thread_type = "AUTO"
         self._container = container
         self._stream = stream
         return container, stream
@@ -316,8 +317,8 @@ class VideoReader:
             rotation_degrees = self._facts.rotation_degrees
         else:
             _container, stream = self._ensure_container()
-            source_width = int(stream.width)
-            source_height = int(stream.height)
+            source_width = int(stream.codec_context.width)
+            source_height = int(stream.codec_context.height)
             fps = float(stream.average_rate or 0)
             declared_frame_count = int(stream.frames)
             if declared_frame_count > 0:

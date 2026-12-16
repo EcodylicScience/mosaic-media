@@ -24,7 +24,24 @@ def test_writer_encodes_av1(tmp_path: Path) -> None:
     with FFmpegVideoWriter(output, 64, 48, fps=30.0) as writer:
         for _ in range(12):
             writer.write(frame)
-    assert probe_media(output).codec_name == "av1"
+    facts = probe_media(output)
+    assert facts.codec_name == "av1"
+    assert facts.pixel_format == "yuv420p"
+
+
+def test_writer_quality_setting_reaches_the_encoder(tmp_path: Path) -> None:
+    # Noise is what the rate setting cannot hide: a coarser rate has to show as a
+    # much smaller file, and an ignored one leaves the two files equal.
+    generator = numpy.random.default_rng(0)
+    frame = generator.integers(0, 256, (48, 64, 3), dtype=numpy.uint8)
+    sizes: list[int] = []
+    for av1_crf in (10, 60):
+        output = tmp_path / f"crf{av1_crf}.mp4"
+        with FFmpegVideoWriter(output, 64, 48, av1_crf=av1_crf) as writer:
+            for _ in range(12):
+                writer.write(frame)
+        sizes.append(output.stat().st_size)
+    assert sizes[1] < sizes[0] / 2
 
 
 def test_writer_roundtrip_counts_and_dimensions(

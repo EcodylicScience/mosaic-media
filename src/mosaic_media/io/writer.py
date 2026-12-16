@@ -157,17 +157,18 @@ class FFmpegVideoWriter:
             container.close()
             message = f"expected a video stream for encoder {self._encoder_name}"
             raise MediaProbeError(message)
-        stream.width = width
-        stream.height = height
-        stream.pix_fmt = "yuv420p"
+        context = stream.codec_context
+        context.width = width
+        context.height = height
+        context.pix_fmt = "yuv420p"
         if self._encoder_name == "libsvtav1":
-            stream.options = {"preset": str(av1_preset), "crf": str(av1_crf)}
+            context.options = {"preset": str(av1_preset), "crf": str(av1_crf)}
         else:
             # av1_nvenc's scales are its own: cq runs 0-51 and its presets are
             # named. Forwarding SVT-AV1's numbers would land on a different
             # meaning in both fields.
             nvenc_cq = max(0, av1_crf - _X264_TO_AV1_CRF_OFFSET)
-            stream.options = {"preset": _NVENC_PRESET, "cq": str(nvenc_cq)}
+            context.options = {"preset": _NVENC_PRESET, "cq": str(nvenc_cq)}
         self._av1_crf: int = av1_crf
         self._av1_preset: int = av1_preset
         self._container = container
