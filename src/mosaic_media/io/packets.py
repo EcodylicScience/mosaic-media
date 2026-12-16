@@ -5,9 +5,17 @@ seek index built here matches the probe's frame model: pts preferred, dts a
 whole-file fallback used only when no packet in the stream carries pts, times
 in float seconds via the stream time base, the demuxer's trailing flush packet
 (pts None, size 0) excluded. The probe's scan_packets stays the authoritative
-measurement scanner; this function feeds seeking only, and the two need not
-agree packet-for-packet on containers where libavformat synthesizes pts that
-ffprobe reports as absent.
+measurement scanner; this function feeds seeking only.
+
+The two agree on packet count and order except on containers where
+libavformat synthesizes pts that ffprobe reports as absent. Their times differ
+on every container by up to 5e-7 s per packet: this scan divides the integer
+timestamp by the time base exactly, while scan_packets parses ffprobe's
+`pts_time`, printed to six decimals. The difference is never read. The
+reader compares decoded frame times only with this scan's index, and takes from
+the probe only its frame rate, for a half-period tolerance. scan_packets keeps
+the rounded times because `video_uuid` hashes them, and exact times there
+would change every identity already minted.
 
 `ignore_edit_list` opens the container with libavformat's `ignore_editlist`
 option. The demuxer delivers every packet either way -- a container edit list

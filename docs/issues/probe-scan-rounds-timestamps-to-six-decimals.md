@@ -87,3 +87,27 @@ the dependent work therefore leaves identity untouched.
   "Versioning" describe the change.
 - Consumers re-probe every ingested file and record the new
   `identity_scheme`.
+
+## Resolution
+
+Closed without a fix. Every effect of the rounding is below what any consumer
+reads:
+
+- `fps` moves by 6e-9 relative and `max_instantaneous_fps` by 1e-5 relative.
+  Both are recorded; no verdict, threshold or command reads
+  `max_instantaneous_fps`.
+- The drift and gap measurements are in frame periods against a 0.5-period
+  budget. A 5e-7 s error is 1.5e-5 periods at 30 fps and 0.005 at 10,000 fps.
+- The two scanners' times are never compared. The reader checks decoded frame
+  times against its own in-process index and takes only the frame rate from
+  the probe, for a half-period tolerance.
+- `video_uuid` hashes the rounded value, which is deterministic, so identities
+  are stable as they are. The fix would re-mint every identity in every corpus
+  for no measured gain.
+- `dropped-frames-lower-the-fitted-frame-rate.md` does not need exact times.
+  Counting slots with `round(delta / period)` tolerates the rounding, and the
+  rate then comes from the slot count and the span rather than from a median
+  delta.
+
+The docstring of `scan_packets_in_process` now states the bound on the
+disagreement and why the probe keeps the rounded times.
