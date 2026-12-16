@@ -1,5 +1,6 @@
 import gc
 import warnings
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 
@@ -195,6 +196,58 @@ def test_hardware_writer_uses_av1_nvenc_where_a_device_encodes(
     assert probe_media(output).codec_name == "av1"
     with VideoReader(output) as reader:
         assert len([frame for _index, frame in reader]) == 12
+
+
+def _flat_frame() -> numpy.ndarray:
+    frame = numpy.empty((256, 256, 3), dtype=numpy.uint8)
+    frame[...] = (60, 120, 200)
+    return frame
+
+
+def _textured_frame() -> numpy.ndarray:
+    # Smooth, non-gray gradients with a little noise: the channels sit at
+    # different levels and no region is flat, so the chroma planes carry content.
+    rows, columns = numpy.mgrid[0:256, 0:256].astype(numpy.float64)
+    blue = 40 + 120 * columns / 256
+    green = 90 + 100 * rows / 256
+    red = 150 + 60 * numpy.sin(columns / 9) * numpy.cos(rows / 7)
+    noise = numpy.random.default_rng(0).normal(0, 2, (256, 256, 3))
+    frame = numpy.stack([blue, green, red], axis=-1) + noise
+    return numpy.clip(frame, 0, 255).astype(numpy.uint8)
+
+
+@pytest.mark.parametrize("make_frame", [_flat_frame, _textured_frame])
+@pytest.mark.parametrize("hardware", [False, True])
+def test_written_frames_read_back_without_a_color_bias(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_frame: Callable[[], numpy.ndarray],
+    hardware: bool,
+) -> None:
+    # swscale's default bgr24 -> yuv420p flags round with a bias that darkens
+    # every frame, most in blue (a flat (60, 120, 200) frame read back 3 levels
+    # low in blue). The reference is the source frame at a near-lossless rate,
+    # so what remains is the conversion plus the 8-bit yuv420p floor of about
+    # one level.
+    if hardware:
+        if not _av1_nvenc_opens_at(256):
+            pytest.skip("no AV1-capable NVENC device in this process")
+        monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    source = make_frame()
+    output = tmp_path / "bias.mp4"
+    with FFmpegVideoWriter(
+        output, 256, 256, fps=30.0, hwaccel=hardware, av1_crf=1
+    ) as writer:
+        assert writer.encoder_name == ("av1_nvenc" if hardware else "libsvtav1")
+        for _ in range(4):
+            writer.write(source)
+    with VideoReader(output) as reader:
+        reread = [frame for _index, frame in reader]
+    assert len(reread) == 4
+    signed_error = numpy.mean(
+        [frame.astype(numpy.float64) - source for frame in reread], axis=(0, 1, 2)
+    )
+    assert numpy.abs(signed_error).max() <= 1.5, signed_error
 
 
 def test_writer_surfaces_ffmpeg_startup_failure(tmp_path: Path) -> None:

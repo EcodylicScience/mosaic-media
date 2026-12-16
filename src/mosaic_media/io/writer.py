@@ -22,11 +22,13 @@ from typing import Literal, Self
 
 import av
 import av.error
+import av.filter
 import numpy
 from av.codec import CodecContext
 from av.codec.codec import UnknownCodecError
 from av.container import OutputContainer
 from av.video.codeccontext import VideoCodecContext
+from av.video.format import VideoFormat
 from av.video.frame import VideoFrame
 from av.video.stream import VideoStream
 
@@ -85,6 +87,31 @@ DEFAULT_AV1_PRESET = 8
 # integer scale it also accepts means something else again, so a SVT-AV1 preset
 # must never be forwarded to it. p4 is the encoder's own default.
 _NVENC_PRESET = "p4"
+
+
+def _bgr24_to_yuv420p_graph(width: int, height: int, rate: Fraction) -> av.filter.Graph:
+    """A filter graph converting bgr24 frames to yuv420p with exact rounding.
+
+    `VideoFrame.reformat` converts through swscale's default flags, which round
+    with a bias: every frame comes back darker, most in blue (a flat (60, 120,
+    200) frame read back 3 levels low in blue), and each derivative applies the
+    bias again. reformat takes no flags argument, so the conversion runs through
+    a `scale` filter, whose `accurate_rnd` and `full_chroma_int` flags remove the
+    bias. The filters are stateless and one frame in gives one frame out.
+    """
+    graph = av.filter.Graph()
+    source = graph.add_buffer(
+        width=width,
+        height=height,
+        format=VideoFormat("bgr24"),
+        time_base=1 / rate,
+    )
+    scale = graph.add("scale", "flags=accurate_rnd+full_chroma_int")
+    pixel_format = graph.add("format", "pix_fmts=yuv420p")
+    sink = graph.add("buffersink")
+    _ = graph.link_nodes(source, scale, pixel_format, sink)
+    graph.configure()
+    return graph
 
 
 def _av1_crf_from_x264(crf: int) -> int:
@@ -183,6 +210,9 @@ class FFmpegVideoWriter:
         self._av1_preset: int = av1_preset
         self._container = container
         self._stream: VideoStream = stream
+        self._conversion: av.filter.Graph = _bgr24_to_yuv420p_graph(
+            width, height, Fraction(fps).limit_denominator(1000000)
+        )
 
     @staticmethod
     def _resolve_quality(
@@ -274,8 +304,14 @@ class FFmpegVideoWriter:
             raise MediaProbeError(message)
         video_frame = VideoFrame.from_ndarray(frame, format="bgr24")
         try:
-            for packet in self._stream.encode(video_frame):
-                container.mux(packet)
+            self._conversion.vpush(video_frame)
+            while True:
+                try:
+                    converted = self._conversion.vpull()
+                except av.error.BlockingIOError:
+                    break
+                for packet in self._stream.encode(converted):
+                    container.mux(packet)
         except av.error.FFmpegError as exc:
             message = f"failed to encode a frame to {self._output_path}: {exc}"
             raise MediaProbeError(message) from exc

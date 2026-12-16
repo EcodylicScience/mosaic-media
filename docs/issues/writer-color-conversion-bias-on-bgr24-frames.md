@@ -63,3 +63,27 @@ floor raise in mosaic.
 - The fix holds for libsvtav1 and, where a device exists, av1_nvenc.
 - The writer's public contract (bgr24 frames in, mp4/av1/yuv420p out) is unchanged, or
   the change is stated in the README and the changelog.
+
+## Resolution
+
+`FFmpegVideoWriter.write` converts through an `av.filter` graph, `scale` with
+`flags=accurate_rnd+full_chroma_int` into `format=yuv420p`, because
+`VideoFrame.reformat` takes no swscale flags. The graph is built once per
+writer. The public contract is unchanged: bgr24 frames in, mp4/av1/yuv420p out.
+
+Mean signed error per channel in (B, G, R), read back with the package's
+reader at `av1_crf=1`:
+
+| Source | Before | After |
+| --- | --- | --- |
+| flat (60, 120, 200) | (-3, -1, -2) | (0, 0, -1) |
+| smooth non-gray texture | (-1.84, -0.47, -1.63) | (-0.25, -0.47, -0.27) |
+
+`tests/io/test_writer.py` pins both sources at 1.5 levels per channel for
+`libsvtav1` and, where a device exists, `av1_nvenc`; the tests failed on the
+previous conversion. Conversion cost is unchanged (0.27 ms against 0.55 ms per
+640x480 frame and 3.02 ms against 2.81 ms per 1920x1080 frame), and the same
+test passes under av 18.0.0 and 19.0.1.
+
+Written output is about 2 gray levels brighter than before, which the README
+states. The `av1_nvenc` case has not been measured on a device.
