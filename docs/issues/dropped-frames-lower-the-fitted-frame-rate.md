@@ -93,14 +93,59 @@ keep counting frames.
 
 ## Why deferred
 
-Ordered behind `probe-scan-rounds-timestamps-to-six-decimals.md`. Slot counting
-survives the rounding unaided, because `round(delta / period)` tolerates the
-1e-5 relative error. The period estimate is then usable for counting slots and
-unusable as a rate: a median over rounded deltas reads 30.00030000299978 for a
-file of period 1/30, since rounding makes consecutive deltas alternate between
-0.033333 and 0.033334. Exact timestamps make the median the rate, and the
-estimator becomes the median delta with no slot arithmetic at all. Ordering the
-timestamp fix first avoids building slot arithmetic and then deleting it.
+The open design question in Scope needs a spec, and the expected rate reaches
+`derive` and `build_command` from a consumer one level up (mosaic's sequence
+layer and mosaic-api), so the change spans repositories.
+
+It does not wait on exact timestamps.
+`probe-scan-rounds-timestamps-to-six-decimals.md` closed without a fix, so the
+probe keeps its six-decimal times. Slot counting tolerates that rounding,
+because `round(delta / period)` absorbs a 1e-5 relative error. The rate must
+then come from `total_slots / span` rather than from a median delta: a median
+over rounded deltas reads 30.00030000299978 for a file of period 1/30, because
+rounding makes consecutive deltas alternate between 0.033333 and 0.033334.
+
+## Precedents
+
+Checked in each tool's source or specification on 2026-12-16.
+
+| Tool | How it gets a rate | Effect of a dropped frame |
+| --- | --- | --- |
+| FFmpeg `avg_frame_rate` | frame count over summed packet durations, snapped to a standard rate within 1% | lowers the rate, as `measure_timing` does today |
+| FFmpeg `r_frame_rate` (`ff_rfps_add_frame`, `ff_rfps_calculate`) | for each candidate in a fixed list of standard rates, the variance of every timestamp's phase residual against that rate's lattice; the smallest variance below 0.01 wins | none: the frames that remain still sit on the lattice. The header calls the value "just a guess", and the fit runs only for codecs whose time base is unreliable |
+| FFmpeg `-fps_mode cfr` (`video_sync_process`) | the output rate is given | each frame goes to its nearest output slot, and a gap wider than 1.1 slots is filled by duplication |
+| pyxdf `_jitter_removal` | least squares of timestamp on sample index per segment; `effective_srate` pooled as the sum of `n - 1` over the sum of segment durations | a segment breaks only where a gap exceeds both 1 s and 500 nominal periods, so a dropped frame lowers the rate as it does here. A stream marked `can_drop_samples` (video) skips the fit, because linear dejittering "compresses dropped-frame intervals" |
+| NWB and nwbinspector | `rate` and `starting_time` only when every interval is equal to nine decimals, otherwise per-sample `timestamps` | one dropped frame keeps the timestamps. No check detects dropped frames |
+| mkvmerge external timestamp files | v1: an `assume` rate and per-range rates; v2 and v4: one time per frame; v3: durations and a `gap` keyword | the gap is stated as time, and the frame index stays dense |
+| loopbio imgstore | `frame_number` from the camera, `frame_time`, and a dense `frame_index` from 0 | the camera counter shows the gap beside the dense index |
+
+What they show for this issue:
+
+- The estimators that survive a dropped frame fit a lattice (`r_frame_rate`)
+  or place frames in their nearest slot (`-fps_mode cfr`). The proposed
+  `round(delta / period)` count is the second idea applied to measurement.
+  The lattice-phase fit is the alternative to weigh in the spec: it absorbs
+  jitter as well as gaps, but chooses from a fixed list of rates, and the
+  misnegotiated chunk above is at 31 fps.
+- Every rate computed as a frame count over a duration (`avg_frame_rate`,
+  pyxdf's `effective_srate`) shares this defect. pyxdf excludes video from its
+  correction for this reason.
+- On the frame-space question, every format that records gaps (NWB
+  `starting_frame`, mkvmerge timestamp files, imgstore `frame_index`) keeps a
+  dense frame index and carries the gap as time or as a separate counter. None
+  renumbers frames by slot. That favors keeping frame counts in
+  `MultiVideoReader` and recording the slot count as a separate fact.
+
+Sources:
+
+- FFmpeg `avformat.h` (`r_frame_rate`, `avg_frame_rate`): https://github.com/FFmpeg/FFmpeg/blob/2a475454f8a995d0ce2aee733c09ddc711376c5c/libavformat/avformat.h#L896-L904
+- FFmpeg `demux.c` (`get_std_framerate`, `ff_rfps_add_frame`, `ff_rfps_calculate`): https://github.com/FFmpeg/FFmpeg/blob/2a475454f8a995d0ce2aee733c09ddc711376c5c/libavformat/demux.c#L2511-L2684 and the `avg_frame_rate` estimate at https://github.com/FFmpeg/FFmpeg/blob/2a475454f8a995d0ce2aee733c09ddc711376c5c/libavformat/demux.c#L3261-L3302
+- FFmpeg `ffmpeg_filter.c` (`video_sync_process`): https://github.com/FFmpeg/FFmpeg/blob/2a475454f8a995d0ce2aee733c09ddc711376c5c/fftools/ffmpeg_filter.c#L2719-L2839
+- pyxdf `_detect_breaks` and `_jitter_removal`: https://github.com/xdf-modules/pyxdf/blob/243bae8db706f8a8898b8facf112e1b197345ad6/src/pyxdf/pyxdf.py#L861-L964
+- nwbinspector `check_regular_timestamps`: https://github.com/NeurodataWithoutBorders/nwbinspector/blob/e6c09cc5bcd8948216b706f7a1c1c4c7667cf9e9/src/nwbinspector/checks/_time_series.py#L14-L39
+- NWB `ImageSeries` `starting_frame`: https://github.com/NeurodataWithoutBorders/nwb-schema/blob/3ada52e0152847c937e168fd9565d95b37582112/core/nwb.image.yaml#L88-L102
+- mkvmerge external timestamp files: https://mkvtoolnix.download/doc/mkvmerge.html#mkvmerge.external_timestamp_files
+- imgstore frame axes: https://github.com/loopbio/imgstore/blob/e4b688548e50a5a6cff350c0bea301a510f0ea34/README.md#L46-L53
 
 ## What would close it
 
