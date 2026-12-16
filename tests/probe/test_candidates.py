@@ -43,6 +43,27 @@ def test_the_other_ogg_spellings_are_not_candidates() -> None:
         assert not is_candidate_video(Path(f"clip{suffix}")), suffix
 
 
+def test_unobserved_container_video_suffixes_are_not_candidates() -> None:
+    # Video, and registered by the mov/mp4 and matroska demuxers, but no file
+    # with one of these suffixes has been handed to this package, so a candidacy
+    # claim would have nothing behind it.
+    for suffix in (".3gp", ".3g2", ".f4v", ".ismv", ".psp", ".mj2", ".mk3d"):
+        assert suffix not in VIDEO_EXTENSIONS, suffix
+        assert not is_candidate_video(Path(f"clip{suffix}")), suffix
+
+
+def test_container_suffixes_that_are_not_video_are_not_candidates() -> None:
+    # Registered beside the video spellings by the same demuxers: four audio
+    # spellings, a subtitle form, a still image and a manifest.
+    audio = (".m4a", ".m4b", ".isma", ".mka")
+    subtitle = (".mks",)
+    still_image = (".avif",)
+    manifest = (".ism",)
+    for suffix in (*audio, *subtitle, *still_image, *manifest):
+        assert suffix not in VIDEO_EXTENSIONS, suffix
+        assert not is_candidate_video(Path(f"clip{suffix}")), suffix
+
+
 def test_every_exported_extension_is_reachable_through_the_predicate() -> None:
     # The set is exported and the predicate is the only way to consult it, so
     # the two must agree on every member. They can disagree silently: the

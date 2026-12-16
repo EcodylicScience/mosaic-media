@@ -88,3 +88,12 @@ way: these seven are neither measured nor claimed, which is consistent.
   rather than repeating it.
 - A test pins the exclusions, not only the inclusions: a suffix wrongly called a
   candidate is a file this package invites and then cannot probe.
+
+## Resolution
+
+None of the fourteen suffixes is added. `candidates.py` records, beside
+`VIDEO_EXTENSIONS`, that the seven video suffixes are excluded because no such
+file has been handed to this package, and that the seven non-video suffixes are
+excluded because they are audio, subtitles, a still image or a manifest.
+`tests/probe/test_candidates.py` pins both groups, in the set and through the
+predicate; adding `.3gp` or `.avif` to the set fails them.
