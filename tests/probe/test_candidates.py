@@ -54,10 +54,10 @@ def test_unobserved_container_video_suffixes_are_not_candidates() -> None:
 
 def test_container_suffixes_that_are_not_video_are_not_candidates() -> None:
     # Registered beside the video spellings by the same demuxers: four audio
-    # spellings, a subtitle form, a still image and a manifest.
+    # spellings, a subtitle form, three still-image spellings and a manifest.
     audio = (".m4a", ".m4b", ".isma", ".mka")
     subtitle = (".mks",)
-    still_image = (".avif",)
+    still_image = (".avif", ".heic", ".heif")
     manifest = (".ism",)
     for suffix in (*audio, *subtitle, *still_image, *manifest):
         assert suffix not in VIDEO_EXTENSIONS, suffix

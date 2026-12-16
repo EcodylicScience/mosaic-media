@@ -13,14 +13,14 @@ VIDEO_EXTENSIONS: frozenset[str] = frozenset(
         # been handed to this package and measured end to end; a format's
         # alternate spellings enter together.
         #
-        # Fourteen suffixes the mov/mp4 and matroska demuxers register are left
+        # Sixteen suffixes the mov/mp4 and matroska demuxers register are left
         # out. Seven denote video (.3gp, .3g2, .f4v, .ismv, .psp, .mj2, .mk3d)
         # and are excluded because no such file has been handed to this
-        # package. Seven do not denote video and are excluded for that reason:
-        # .m4a, .m4b, .isma and .mka are audio, .mks is subtitles, .avif is a
-        # still image and .ism is a manifest. Taking a demuxer's full list would
-        # admit those seven, so widen by classifying a suffix, not by copying
-        # the list.
+        # package. Nine do not denote video and are excluded for that reason:
+        # .m4a, .m4b, .isma and .mka are audio, .mks is subtitles, .avif, .heic
+        # and .heif are still images and .ism is a manifest. Taking a demuxer's
+        # full list would admit those nine, so widen by classifying a suffix,
+        # not by copying the list.
         ".mp4",
         ".m4v",
         ".mov",

@@ -226,9 +226,10 @@ any derivative that must be reproducible.
 The writer converts bgr24 to yuv420p with exact rounding. Releases up to 0.3.5
 converted through swscale's default flags, which darkened every frame by up to
 about 3 gray levels (blue most). Output now written is about 2 levels brighter
-than that and reads back within 1.5 levels per channel of the input, so a video
-written by an earlier release differs in brightness from the same frames
-written now.
+than that. At a near-lossless rate (`av1_crf=1`) the mean error
+per channel over a frame is within 1.5 levels of the input; individual pixels
+vary more, and the default rate adds compression error on top. A video written
+by an earlier release differs in brightness from the same frames written now.
 
 
 ## Transcode semantics

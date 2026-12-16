@@ -12,8 +12,9 @@ libavformat synthesizes pts that ffprobe reports as absent. Their times differ
 on every container by up to 5e-7 s per packet: this scan divides the integer
 timestamp by the time base exactly, while scan_packets parses ffprobe's
 `pts_time`, printed to six decimals. The difference is never read. The
-reader compares decoded frame times only with this scan's index, and takes from
-the probe only its frame rate, for a half-period tolerance. scan_packets keeps
+reader compares decoded frame times only with this scan's index, and takes the
+frame rate and the widest timestamp step from the probe, each with a half-period
+margin that absorbs the rounding (1.5e-5 periods at 30 fps). scan_packets keeps
 the rounded times because `video_uuid` hashes them, and exact times there
 would change every identity already minted.
 

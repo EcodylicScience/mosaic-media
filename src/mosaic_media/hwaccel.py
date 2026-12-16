@@ -25,8 +25,9 @@ _ENCODE_PROBE_TIMEOUT_SECONDS = 30
 # codec and AV1's is the largest of the family, so a frame sized for the decode
 # probe is refused by a device that encodes AV1 perfectly well -- a false
 # negative on exactly the hardware the probe exists to find. 256x256 clears every
-# published minimum and still encodes in a single frame.
-_ENCODE_PROBE_SIZE = "256x256"
+# published minimum and still encodes in a single frame. The in-process writer
+# probe opens its encoder at the same size, so the edge length is shared.
+ENCODE_PROBE_SIZE = 256
 
 _ffmpeg_ok: bool | None = None
 _nvdec_ok: bool | None = None
@@ -172,7 +173,7 @@ def encoder_usable(name: str) -> bool:
             "-f",
             "lavfi",
             "-i",
-            f"nullsrc=s={_ENCODE_PROBE_SIZE}:d=0.1",
+            f"nullsrc=s={ENCODE_PROBE_SIZE}x{ENCODE_PROBE_SIZE}:d=0.1",
             "-frames:v",
             "1",
             # Naming the encoder is load-bearing: the null muxer's default video

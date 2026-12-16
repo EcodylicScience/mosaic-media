@@ -250,6 +250,19 @@ def test_written_frames_read_back_without_a_color_bias(
     assert numpy.abs(signed_error).max() <= 1.5, signed_error
 
 
+@pytest.mark.parametrize("fps", [0.0, -30.0, float("nan"), float("inf"), 1e-9])
+def test_writer_refuses_a_frame_rate_that_is_not_positive_and_finite(
+    tmp_path: Path, fps: float
+) -> None:
+    # A zero or negative rate wrote a file with meaningless timestamps (zero) or
+    # failed after the output file was created (negative); refusing happens
+    # before anything is created.
+    output = tmp_path / "rate.mp4"
+    with pytest.raises(MediaProbeError, match="frame rate"):
+        _ = FFmpegVideoWriter(output, 64, 48, fps=fps)
+    assert not output.exists()
+
+
 def test_writer_surfaces_ffmpeg_startup_failure(tmp_path: Path) -> None:
     # An output extension av cannot map to a muxer makes av.open raise at
     # construction ("Unable to find a suitable output format"), before any frame

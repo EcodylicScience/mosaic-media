@@ -15,6 +15,7 @@ libopenh264 -- but that build does not carry it. AV1 is also what the transcode
 path targets, so the writer and the transcode produce the same codec.
 """
 
+import math
 import warnings
 from fractions import Fraction
 from pathlib import Path
@@ -32,18 +33,17 @@ from av.video.format import VideoFormat
 from av.video.frame import VideoFrame
 from av.video.stream import VideoStream
 
+from ..hwaccel import ENCODE_PROBE_SIZE
 from ..probe.errors import MediaProbeError
 
 _nvenc_usable_cache: bool | None = None
 
-# The probe opens its context at this size. NVENC's minimum encode size is
-# largest for AV1 and refuses a smaller frame on every GPU (a 16x16 context
-# fails with EINVAL on a card that encodes AV1), so a small probe answers False
-# where AV1 encoding works. 256x256 is the size hwaccel.py probes with; this
-# probe stays in process because the writer encodes through the FFmpeg bundled
-# in the av wheel, which can differ from the ffmpeg on PATH that
-# hwaccel.encoder_usable tests.
-_NVENC_PROBE_SIZE = 256
+# The probe opens its context at hwaccel.ENCODE_PROBE_SIZE. NVENC's minimum
+# encode size is largest for AV1 and refuses a smaller frame on every GPU (a
+# 16x16 context fails with EINVAL on a card that encodes AV1), so a small probe
+# answers False where AV1 encoding works. This probe stays in process, unlike
+# hwaccel.encoder_usable, because the writer encodes through the FFmpeg bundled
+# in the av wheel, which can differ from the ffmpeg on PATH.
 
 # x264's named presets, in the order libx264 defined them, mapped onto SVT-AV1's
 # numeric scale (0 slowest, 13 fastest). Accepted only from the deprecated
@@ -96,8 +96,8 @@ def _bgr24_to_yuv420p_graph(width: int, height: int, rate: Fraction) -> av.filte
     with a bias: every frame comes back darker, most in blue (a flat (60, 120,
     200) frame read back 3 levels low in blue), and each derivative applies the
     bias again. reformat takes no flags argument, so the conversion runs through
-    a `scale` filter, whose `accurate_rnd` and `full_chroma_int` flags remove the
-    bias. The filters are stateless and one frame in gives one frame out.
+    a `scale` filter, whose `accurate_rnd` flag removes the bias. The filters
+    are stateless and one frame in gives one frame out.
     """
     graph = av.filter.Graph()
     source = graph.add_buffer(
@@ -106,7 +106,7 @@ def _bgr24_to_yuv420p_graph(width: int, height: int, rate: Fraction) -> av.filte
         format=VideoFormat("bgr24"),
         time_base=1 / rate,
     )
-    scale = graph.add("scale", "flags=accurate_rnd+full_chroma_int")
+    scale = graph.add("scale", "flags=accurate_rnd")
     pixel_format = graph.add("format", "pix_fmts=yuv420p")
     sink = graph.add("buffersink")
     _ = graph.link_nodes(source, scale, pixel_format, sink)
@@ -128,8 +128,8 @@ def nvenc_encoder_usable() -> bool:
         try:
             context = CodecContext.create("av1_nvenc", "w")
             if isinstance(context, VideoCodecContext):
-                context.width = _NVENC_PROBE_SIZE
-                context.height = _NVENC_PROBE_SIZE
+                context.width = ENCODE_PROBE_SIZE
+                context.height = ENCODE_PROBE_SIZE
                 context.pix_fmt = "yuv420p"
             context.time_base = Fraction(1, 30)
             context.open()
@@ -171,6 +171,14 @@ class FFmpegVideoWriter:
         # can raise.
         self._closed: bool = False
         self._container: OutputContainer | None = None
+        rate = (
+            Fraction(fps).limit_denominator(1000000)
+            if math.isfinite(fps)
+            else Fraction(0)
+        )
+        if rate <= 0:
+            message = f"frame rate must be positive and finite, got {fps}"
+            raise MediaProbeError(message)
         av1_crf, av1_preset = self._resolve_quality(crf, preset, av1_crf, av1_preset)
         self._output_path: Path = Path(output_path).expanduser().resolve()
         self._output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,9 +196,7 @@ class FFmpegVideoWriter:
             # libav is engaged; runtime failures come through FFmpegError.
             message = f"failed to open {self._output_path} for writing: {exc}"
             raise MediaProbeError(message) from exc
-        stream = container.add_stream(
-            self._encoder_name, rate=Fraction(fps).limit_denominator(1000000)
-        )
+        stream = container.add_stream(self._encoder_name, rate=rate)
         if not isinstance(stream, VideoStream):
             container.close()
             message = f"expected a video stream for encoder {self._encoder_name}"
@@ -210,9 +216,7 @@ class FFmpegVideoWriter:
         self._av1_preset: int = av1_preset
         self._container = container
         self._stream: VideoStream = stream
-        self._conversion: av.filter.Graph = _bgr24_to_yuv420p_graph(
-            width, height, Fraction(fps).limit_denominator(1000000)
-        )
+        self._conversion: av.filter.Graph = _bgr24_to_yuv420p_graph(width, height, rate)
 
     @staticmethod
     def _resolve_quality(
