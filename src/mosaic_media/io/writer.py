@@ -24,6 +24,7 @@ import av
 import av.error
 import numpy
 from av.codec import CodecContext
+from av.codec.codec import UnknownCodecError
 from av.container import OutputContainer
 from av.video.codeccontext import VideoCodecContext
 from av.video.frame import VideoFrame
@@ -32,6 +33,15 @@ from av.video.stream import VideoStream
 from ..probe.errors import MediaProbeError
 
 _nvenc_usable_cache: bool | None = None
+
+# The probe opens its context at this size. NVENC's minimum encode size is
+# largest for AV1 and refuses a smaller frame on every GPU (a 16x16 context
+# fails with EINVAL on a card that encodes AV1), so a small probe answers False
+# where AV1 encoding works. 256x256 is the size hwaccel.py probes with; this
+# probe stays in process because the writer encodes through the FFmpeg bundled
+# in the av wheel, which can differ from the ffmpeg on PATH that
+# hwaccel.encoder_usable tests.
+_NVENC_PROBE_SIZE = 256
 
 # x264's named presets, in the order libx264 defined them, mapped onto SVT-AV1's
 # numeric scale (0 slowest, 13 fastest). Accepted only from the deprecated
@@ -81,22 +91,23 @@ def _av1_crf_from_x264(crf: int) -> int:
     return min(63, max(0, crf + _X264_TO_AV1_CRF_OFFSET))
 
 
-def _nvenc_encoder_usable() -> bool:
+def nvenc_encoder_usable() -> bool:
     """Whether av1_nvenc actually opens on this machine. Cached: the probe
-    constructs and opens a tiny encoder context once; a machine without an
-    AV1-capable NVIDIA device raises even though the build lists the encoder."""
+    constructs and opens an encoder context once; a machine without an
+    AV1-capable NVIDIA device raises even though the build lists the encoder,
+    and a wheel built without NVENC does not know the name at all."""
     global _nvenc_usable_cache
     if _nvenc_usable_cache is None:
         try:
             context = CodecContext.create("av1_nvenc", "w")
             if isinstance(context, VideoCodecContext):
-                context.width = 16
-                context.height = 16
+                context.width = _NVENC_PROBE_SIZE
+                context.height = _NVENC_PROBE_SIZE
                 context.pix_fmt = "yuv420p"
             context.time_base = Fraction(1, 30)
             context.open()
             _nvenc_usable_cache = True
-        except av.error.FFmpegError:
+        except (av.error.FFmpegError, UnknownCodecError):
             _nvenc_usable_cache = False
     return _nvenc_usable_cache
 
@@ -141,7 +152,7 @@ class FFmpegVideoWriter:
         self._fps: float = fps
         self._frames_written: int = 0
         self._encoder_name: str = (
-            "av1_nvenc" if (hwaccel and _nvenc_encoder_usable()) else "libsvtav1"
+            "av1_nvenc" if (hwaccel and nvenc_encoder_usable()) else "libsvtav1"
         )
         try:
             container = av.open(str(self._output_path), mode="w")

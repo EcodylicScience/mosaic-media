@@ -1,15 +1,22 @@
 import gc
 import warnings
+from fractions import Fraction
 from pathlib import Path
 
+import av.error
 import numpy
 import pytest
+from av.codec import CodecContext
+from av.codec.codec import UnknownCodecError
+from av.video.codeccontext import VideoCodecContext
 
+from mosaic_media.io import writer as writer_module
 from mosaic_media.io.reader import VideoReader
 from mosaic_media.io.writer import (
     DEFAULT_AV1_CRF,
     DEFAULT_AV1_PRESET,
     FFmpegVideoWriter,
+    nvenc_encoder_usable,
 )
 from mosaic_media.probe.errors import MediaProbeError
 from mosaic_media.probe.probe import probe_media
@@ -101,10 +108,93 @@ def test_hardware_encode_falls_back_when_device_unusable(
     # With permission granted but the device unusable, the writer must fall back
     # to the software encoder rather than select an NVENC encoder that fails at
     # startup.
-    monkeypatch.setattr("mosaic_media.io.writer._nvenc_encoder_usable", lambda: False)
+    monkeypatch.setattr("mosaic_media.io.writer.nvenc_encoder_usable", lambda: False)
     output = tmp_path / "fallback.mp4"
     with FFmpegVideoWriter(output, 320, 240, fps=30.0, hwaccel=True) as writer:
         assert writer.encoder_name == "libsvtav1"
+
+
+def _av1_nvenc_opens_at(size: int) -> bool:
+    """Whether this process's FFmpeg opens an av1_nvenc context at size x size,
+    asked without going through the writer's probe."""
+    try:
+        context = CodecContext.create("av1_nvenc", "w")
+        assert isinstance(context, VideoCodecContext)
+        context.width = size
+        context.height = size
+        context.pix_fmt = "yuv420p"
+        context.time_base = Fraction(1, 30)
+        context.open()
+    except (av.error.FFmpegError, UnknownCodecError):
+        return False
+    return True
+
+
+def test_nvenc_probe_opens_the_encoder_at_a_size_nvenc_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # NVENC's minimum encode size is largest for AV1 and a 16x16 context is
+    # refused on every GPU, so a probe that small answers False on a machine
+    # that encodes AV1. Pinned without a device: the probe must ask for the
+    # size the hwaccel probe uses.
+    opened: list[tuple[int, int]] = []
+
+    class RecordingContext:
+        width: int = 0
+        height: int = 0
+        pix_fmt: str = ""
+        time_base: Fraction = Fraction(0)
+
+        def open(self) -> None:
+            opened.append((self.width, self.height))
+
+    monkeypatch.setattr(
+        CodecContext, "create", lambda *_args, **_kwargs: RecordingContext()
+    )
+    monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    monkeypatch.setattr(writer_module, "VideoCodecContext", RecordingContext)
+    assert nvenc_encoder_usable()
+    assert opened == [(256, 256)]
+
+
+def test_nvenc_probe_is_false_where_the_wheel_has_no_such_encoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A wheel built without NVENC (macOS) does not know the encoder name at all,
+    # and says so with a ValueError rather than an FFmpegError.
+    def unknown(*_args: object, **_kwargs: object) -> CodecContext:
+        raise UnknownCodecError("av1_nvenc")
+
+    monkeypatch.setattr(CodecContext, "create", unknown)
+    monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    assert not nvenc_encoder_usable()
+
+
+def test_nvenc_probe_answers_what_the_device_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real probe against the real encoder, so the answer is not stubbed. On a
+    # machine with an AV1-capable device it must be True and on one without it
+    # must be False; the 256x256 open here is the independent ground truth.
+    monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    assert nvenc_encoder_usable() == _av1_nvenc_opens_at(256)
+
+
+def test_hardware_writer_uses_av1_nvenc_where_a_device_encodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _av1_nvenc_opens_at(256):
+        pytest.skip("no AV1-capable NVENC device in this process")
+    monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    output = tmp_path / "nvenc.mp4"
+    frame = numpy.zeros((256, 256, 3), dtype=numpy.uint8)
+    with FFmpegVideoWriter(output, 256, 256, fps=30.0, hwaccel=True) as writer:
+        assert writer.encoder_name == "av1_nvenc"
+        for _ in range(12):
+            writer.write(frame)
+    assert probe_media(output).codec_name == "av1"
+    with VideoReader(output) as reader:
+        assert len([frame for _index, frame in reader]) == 12
 
 
 def test_writer_surfaces_ffmpeg_startup_failure(tmp_path: Path) -> None:

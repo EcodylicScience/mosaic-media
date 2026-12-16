@@ -67,3 +67,29 @@ belongs with that decision.
   enough for the in-process wheel (the wheel's bundled ffmpeg can differ from the PATH one).
 - The README says that `hwaccel=True` output differs by host, or the encoder choice is made
   visible to callers so a derivative records which encoder wrote it.
+
+## Resolution
+
+`nvenc_encoder_usable()` opens its `av1_nvenc` context at 256x256, the size
+`hwaccel.py` probes with, and states the size and the reason beside the
+constant. It stays an in-process probe: the writer encodes through the FFmpeg
+bundled in the `av` wheel, and `hwaccel.encoder_usable` would answer for the
+system `ffmpeg` on `PATH`, which can differ.
+
+The probe also answers False, rather than raising `ValueError`, on a wheel built
+without NVENC (the macOS wheel), where `hwaccel=True` previously failed in the
+constructor.
+
+Tests in `tests/io/test_writer.py`:
+
+- a device-free test pinning the probe size at 256x256 (it failed at 16x16);
+- a test that the probe is False when the wheel does not know the encoder;
+- a test that the unstubbed probe equals an independent 256x256 open, True
+  where a device encodes and False elsewhere;
+- a writer test, skipped where no AV1-capable NVENC device exists, that
+  `hwaccel=True` reports `encoder_name == "av1_nvenc"` and writes a readable
+  AV1 file.
+
+The README now says that `hwaccel=True` output differs by host and points to
+`encoder_name`. The cq mapping stays with
+`encoding-presets-unmeasured-against-quality-goals.md`.

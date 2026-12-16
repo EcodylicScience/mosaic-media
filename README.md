@@ -212,6 +212,18 @@ A `VideoReader` is not thread-safe: it holds an open decoder with position
 state. Use one per thread.
 
 
+## Writing
+
+`FFmpegVideoWriter` takes bgr24 frames and writes mp4/av1/yuv420p through the
+FFmpeg bundled in the `av` wheel. It encodes with `libsvtav1`, or with
+`av1_nvenc` when the caller passes `hwaccel=True` and this machine's device
+opens that encoder. The two encoders write different bytes and different
+quality, so a `hwaccel=True` output differs by host: the same call produces
+NVENC output where an AV1-capable NVIDIA GPU is present and SVT-AV1 output
+elsewhere. Read `writer.encoder_name` to see which one ran, and record it with
+any derivative that must be reproducible.
+
+
 ## Transcode semantics
 
 Two targets, one codec, differing in rate control, in whether audio is kept, and
