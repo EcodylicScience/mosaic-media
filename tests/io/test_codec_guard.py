@@ -51,9 +51,10 @@ def test_av_round_trips_its_own_av1_encode(tmp_path: Path) -> None:
     output = tmp_path / "roundtrip.mp4"
     with av.open(str(output), mode="w") as container:
         stream = container.add_stream("libsvtav1", rate=30)
-        stream.width = 160
-        stream.height = 120
-        stream.pix_fmt = "yuv420p"
+        context = stream.codec_context
+        context.width = 160
+        context.height = 120
+        context.pix_fmt = "yuv420p"
         for _ in range(5):
             frame = av.VideoFrame.from_ndarray(
                 numpy.zeros((120, 160, 3), dtype=numpy.uint8), format="bgr24"
