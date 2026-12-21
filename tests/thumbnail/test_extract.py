@@ -145,7 +145,7 @@ def test_a_time_past_the_end_of_the_clip_raises(
     assert not destination.exists()
 
 
-def test_a_time_past_the_end_replaces_no_existing_destination(
+def test_a_time_past_the_end_removes_an_existing_destination(
     red_then_blue_clip: Path, tmp_path: Path
 ) -> None:
     destination = tmp_path / "past.ppm"
@@ -184,3 +184,12 @@ def test_an_invalid_time_or_width_raises_without_running(
             width=width,
             timeout=60,
         )
+
+
+def test_a_width_of_one_writes_a_frame_one_pixel_wide(
+    red_then_blue_clip: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "narrow.ppm"
+    extract_frame(red_then_blue_clip, destination, at_seconds=0.0, width=1, timeout=60)
+    width, _, _ = _read_ppm(destination)
+    assert width == 1

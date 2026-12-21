@@ -26,7 +26,7 @@ def _write_one_frame(
 ) -> None:
     """Write one frame of `source` to `destination`, whose suffix picks the format.
 
-    A file already at `destination` is removed first: ffmpeg exits 0 and leaves
+    A file already at `destination` is removed first. ffmpeg exits 0 and leaves
     it in place when the requested time lies past the end of the source.
     """
     destination.unlink(missing_ok=True)
@@ -71,9 +71,9 @@ def extract_frame(
     """Write the frame at `at_seconds`, `width` pixels wide, to `destination`.
 
     The suffix of `destination` picks the image format. The height follows from
-    the stored pixel aspect of the source. A still image is a source at
-    time 0. Raises `ValueError` for a negative or non-finite
-    `at_seconds` or a `width` below 1.
+    the stored pixel aspect of the source. A still image is a source at time 0.
+    Raises `ValueError` for a negative or non-finite `at_seconds` or a `width`
+    below 1.
     """
     if not math.isfinite(at_seconds) or at_seconds < 0:
         message = f"at_seconds must be finite and not negative, got {at_seconds}"
