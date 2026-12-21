@@ -49,7 +49,12 @@ from .probe.sequence import (
     uniform_properties,
 )
 from .probe.verdict import Verdict, derive
-from .thumbnail import downscale_to_jpeg, extract_first_frame, thumbnail_dimensions
+from .thumbnail import (
+    downscale_to_jpeg,
+    extract_first_frame,
+    extract_frame,
+    thumbnail_dimensions,
+)
 
 __all__ = [
     "CHROME_149",
@@ -80,6 +85,7 @@ __all__ = [
     "derive",
     "downscale_to_jpeg",
     "extract_first_frame",
+    "extract_frame",
     "is_candidate_video",
     "measured_or_none",
     "probe_media",
