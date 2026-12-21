@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import pytest
@@ -50,11 +51,11 @@ RED_THEN_BLUE_SOURCE = [
     "-f",
     "lavfi",
     "-i",
-    "color=c=red:s=64x48:r=10:d=1",
+    "color=c=red:s=64x48:r=10:d=0.5",
     "-f",
     "lavfi",
     "-i",
-    "color=c=blue:s=64x48:r=10:d=1",
+    "color=c=blue:s=64x48:r=10:d=1.5",
 ]
 
 
@@ -88,8 +89,8 @@ def test_a_frame_inside_the_clip_has_the_color_of_its_time(
 ) -> None:
     early = tmp_path / "early.ppm"
     late = tmp_path / "late.ppm"
-    extract_frame(red_then_blue_clip, early, at_seconds=0.5, width=64, timeout=60)
-    extract_frame(red_then_blue_clip, late, at_seconds=1.5, width=64, timeout=60)
+    extract_frame(red_then_blue_clip, early, at_seconds=0.2, width=64, timeout=60)
+    extract_frame(red_then_blue_clip, late, at_seconds=0.7, width=64, timeout=60)
     _, _, (early_red, _, early_blue) = _read_ppm(early)
     _, _, (late_red, _, late_blue) = _read_ppm(late)
     assert early_red > 200
@@ -142,3 +143,44 @@ def test_a_time_past_the_end_of_the_clip_raises(
             red_then_blue_clip, destination, at_seconds=100.0, width=64, timeout=60
         )
     assert not destination.exists()
+
+
+def test_a_time_past_the_end_replaces_no_existing_destination(
+    red_then_blue_clip: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "past.ppm"
+    _ = destination.write_bytes(b"stale contents")
+    with pytest.raises(MediaProbeError):
+        extract_frame(
+            red_then_blue_clip, destination, at_seconds=100.0, width=64, timeout=60
+        )
+    assert not destination.exists()
+
+
+def test_a_time_below_one_hundred_thousandth_of_a_second_is_accepted(
+    red_then_blue_clip: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "tiny.ppm"
+    extract_frame(
+        red_then_blue_clip, destination, at_seconds=1e-5, width=64, timeout=60
+    )
+    _, _, (red, _, _) = _read_ppm(destination)
+    assert red > 200
+
+
+@pytest.mark.parametrize(
+    ("at_seconds", "width"),
+    [(-1.0, 64), (math.nan, 64), (math.inf, 64), (1.0, 0), (1.0, -5)],
+)
+def test_an_invalid_time_or_width_raises_without_running(
+    at_seconds: float, width: int, tmp_path: Path
+) -> None:
+    destination = tmp_path / "unwritten.ppm"
+    with pytest.raises(ValueError, match="at_seconds|width"):
+        extract_frame(
+            tmp_path / "absent.mp4",
+            destination,
+            at_seconds=at_seconds,
+            width=width,
+            timeout=60,
+        )
