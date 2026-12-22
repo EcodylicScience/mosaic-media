@@ -223,6 +223,15 @@ NVENC output where an AV1-capable NVIDIA GPU is present and SVT-AV1 output
 elsewhere. Read `writer.encoder_name` to see which one ran, and record it with
 any derivative that must be reproducible.
 
+Two keyword arguments shape a file for playback in a browser.
+`keyframe_interval` is the largest number of frames from one keyframe to the
+next, so that a seek decodes a bounded run;
+`PLAYBACK_ENCODING.keyframe_interval` is the value the playback derivative uses.
+`faststart=True` moves the `moov` box in front of the media when the writer
+closes, at the cost of rewriting the file once; an output other than mp4 refuses
+it. Without them the encoder picks the keyframes and the `moov` box ends
+the file.
+
 The writer converts bgr24 to yuv420p with exact rounding. Releases up to 0.3.5
 converted through swscale's default flags, which darkened every frame by up to
 about 3 gray levels (blue most). Output now written is about 2 levels brighter

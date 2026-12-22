@@ -3,12 +3,15 @@ import warnings
 from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
+import av
 import av.error
 import numpy
 import pytest
 from av.codec import CodecContext
 from av.codec.codec import UnknownCodecError
+from av.container import OutputContainer
 from av.video.codeccontext import VideoCodecContext
 
 from mosaic_media.io import writer as writer_module
@@ -19,8 +22,12 @@ from mosaic_media.io.writer import (
     FFmpegVideoWriter,
     nvenc_encoder_usable,
 )
+from mosaic_media.probe.boxes import moov_at_start
 from mosaic_media.probe.errors import MediaProbeError
+from mosaic_media.probe.policy import CHROME_149, DEFAULT_THRESHOLDS
 from mosaic_media.probe.probe import probe_media
+from mosaic_media.probe.verdict import derive
+from mosaic_media.transcode.commands import PLAYBACK_ENCODING
 
 
 def test_writer_encodes_av1(tmp_path: Path) -> None:
@@ -165,6 +172,17 @@ def _av1_nvenc_opens_at(size: int) -> bool:
     return True
 
 
+def _require_encoder(hardware: bool, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The name of the encoder a writer passing `hwaccel=hardware` runs on,
+    skipping the test where hardware is asked for and no device encodes AV1."""
+    if not hardware:
+        return "libsvtav1"
+    if not _av1_nvenc_opens_at(256):
+        pytest.skip("no AV1-capable NVENC device in this process")
+    monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    return "av1_nvenc"
+
+
 def test_nvenc_probe_opens_the_encoder_at_a_size_nvenc_accepts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -263,16 +281,13 @@ def test_written_frames_read_back_without_a_color_bias(
     # low in blue). The reference is the source frame at a near-lossless rate,
     # so what remains is the conversion plus the 8-bit yuv420p floor of about
     # one level.
-    if hardware:
-        if not _av1_nvenc_opens_at(256):
-            pytest.skip("no AV1-capable NVENC device in this process")
-        monkeypatch.setattr(writer_module, "_nvenc_usable_cache", None)
+    encoder = _require_encoder(hardware, monkeypatch)
     source = make_frame()
     output = tmp_path / "bias.mp4"
     with FFmpegVideoWriter(
         output, 256, 256, fps=30.0, hwaccel=hardware, av1_crf=1
     ) as writer:
-        assert writer.encoder_name == ("av1_nvenc" if hardware else "libsvtav1")
+        assert writer.encoder_name == encoder
         for _ in range(4):
             writer.write(source)
     with VideoReader(output) as reader:
@@ -351,3 +366,136 @@ def test_x264_and_av1_quality_arguments_conflict(tmp_path: Path) -> None:
         with pytest.raises(MediaProbeError):
             _ = FFmpegVideoWriter(output, 64, 48, fps=30.0, crf=23, av1_crf=40)
         _ = gc.collect()
+
+
+def _write_blank(
+    output: Path,
+    frames: int,
+    *,
+    fps: float = 30.0,
+    hardware: bool = False,
+    keyframe_interval: int | None = None,
+    faststart: bool = False,
+) -> str:
+    """Write `frames` flat frames of changing brightness and return the encoder
+    that ran."""
+    with FFmpegVideoWriter(
+        output,
+        256,
+        256,
+        fps=fps,
+        hwaccel=hardware,
+        av1_preset=12,
+        keyframe_interval=keyframe_interval,
+        faststart=faststart,
+    ) as writer:
+        for index in range(frames):
+            writer.write(numpy.full((256, 256, 3), index % 200, dtype=numpy.uint8))
+    return writer.encoder_name
+
+
+# 1 and the values under 6 are the ones av1_nvenc refuses to open with a bare -g.
+@pytest.mark.parametrize("interval", [1, 2, 5, 6, PLAYBACK_ENCODING.keyframe_interval])
+@pytest.mark.parametrize("hardware", [False, True])
+def test_keyframe_interval_bounds_the_keyframe_spacing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hardware: bool,
+    interval: int,
+) -> None:
+    encoder = _require_encoder(hardware, monkeypatch)
+    output = tmp_path / "capped.mp4"
+    frames = 2 * interval + 30
+    ran = _write_blank(output, frames, hardware=hardware, keyframe_interval=interval)
+    assert ran == encoder
+    facts = probe_media(output)
+    assert facts.frame_count == frames
+    assert facts.max_keyframe_interval_frames == interval
+
+
+def test_faststart_puts_the_index_before_the_media(tmp_path: Path) -> None:
+    output = tmp_path / "front.mp4"
+    _ = _write_blank(output, 12, faststart=True)
+    assert moov_at_start(output) is True
+    with VideoReader(output) as reader:
+        assert len([frame for _index, frame in reader]) == 12
+
+
+@pytest.mark.parametrize("hardware", [False, True])
+def test_playback_verdict_accepts_a_capped_faststart_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hardware: bool
+) -> None:
+    # At 60 fps over 330 frames both encoders' own keyframe intervals exceed the
+    # verdict's limit, so the file written without the options shows that both
+    # reasons can fire on this clip.
+    _ = _require_encoder(hardware, monkeypatch)
+    plain = tmp_path / "plain.mp4"
+    playback = tmp_path / "playback.mp4"
+    _ = _write_blank(plain, 330, fps=60.0, hardware=hardware)
+    _ = _write_blank(
+        playback,
+        330,
+        fps=60.0,
+        hardware=hardware,
+        keyframe_interval=PLAYBACK_ENCODING.keyframe_interval,
+        faststart=True,
+    )
+    reasons = {
+        path: derive(probe_media(path), CHROME_149, DEFAULT_THRESHOLDS).stream_reasons
+        for path in (plain, playback)
+    }
+    assert {"moov_not_at_start", "sparse_keyframes"} <= reasons[plain]
+    assert not {"moov_not_at_start", "sparse_keyframes"} & reasons[playback]
+
+
+@pytest.mark.parametrize("interval", [0, -1])
+def test_writer_refuses_a_keyframe_interval_below_one(
+    tmp_path: Path, interval: int
+) -> None:
+    output = tmp_path / "interval.mp4"
+    with pytest.raises(MediaProbeError, match="keyframe_interval"):
+        _ = FFmpegVideoWriter(output, 64, 48, keyframe_interval=interval)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("name", ["out.mkv", "out.mov", "out.avi"])
+def test_writer_refuses_faststart_for_an_output_other_than_mp4(
+    tmp_path: Path, name: str
+) -> None:
+    output = tmp_path / name
+    with pytest.raises(MediaProbeError, match="faststart"):
+        _ = FFmpegVideoWriter(output, 64, 48, faststart=True)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("hardware", [False, True])
+def test_default_arguments_leave_the_encoder_and_muxer_options_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hardware: bool
+) -> None:
+    encoder = _require_encoder(hardware, monkeypatch)
+    opened: list[OutputContainer] = []
+    real_open = av.open
+
+    def recording_open(
+        file: str,
+        mode: Literal["w"],
+        container_options: dict[str, str] | None = None,
+    ) -> OutputContainer:
+        container = real_open(file, mode=mode, container_options=container_options)
+        opened.append(container)
+        return container
+
+    monkeypatch.setattr(av, "open", recording_open)
+    with FFmpegVideoWriter(
+        tmp_path / "defaults.mp4", 256, 256, hwaccel=hardware
+    ) as writer:
+        assert writer.encoder_name == encoder
+        (container,) = opened
+        options = dict(container.streams.video[0].codec_context.options)
+        container_options = dict(container.container_options)
+    expected = {
+        "libsvtav1": {"preset": "8", "crf": "30"},
+        "av1_nvenc": {"preset": "p4", "cq": "23"},
+    }
+    assert options == expected[encoder]
+    assert container_options == {}

@@ -88,6 +88,10 @@ DEFAULT_AV1_PRESET = 8
 # must never be forwarded to it. p4 is the encoder's own default.
 _NVENC_PRESET = "p4"
 
+# The shortest keyframe interval av1_nvenc opens with under _NVENC_PRESET's
+# B-frames; below it the encoder fails with EINVAL.
+_NVENC_SHORTEST_INTERVAL_WITH_B_FRAMES = 6
+
 
 def _bgr24_to_yuv420p_graph(width: int, height: int, rate: Fraction) -> av.filter.Graph:
     """A filter graph converting bgr24 frames to yuv420p with exact rounding.
@@ -116,6 +120,19 @@ def _bgr24_to_yuv420p_graph(width: int, height: int, rate: Fraction) -> av.filte
 
 def _av1_crf_from_x264(crf: int) -> int:
     return min(63, max(0, crf + _X264_TO_AV1_CRF_OFFSET))
+
+
+def _keyframe_options(encoder_name: str, keyframe_interval: int) -> dict[str, str]:
+    """The encoder options that put a keyframe at least every `keyframe_interval`
+    frames. Both encoders read `g`; av1_nvenc needs more for a short interval."""
+    if encoder_name == "av1_nvenc":
+        if keyframe_interval == 1:
+            # av1_nvenc refuses g=1 and encodes every frame as a keyframe at g=0,
+            # which libsvtav1 would read as its own default interval.
+            return {"g": "0"}
+        if keyframe_interval < _NVENC_SHORTEST_INTERVAL_WITH_B_FRAMES:
+            return {"g": str(keyframe_interval), "bf": "0"}
+    return {"g": str(keyframe_interval)}
 
 
 def nvenc_encoder_usable() -> bool:
@@ -151,6 +168,9 @@ class FFmpegVideoWriter:
         hwaccel: bool = False,
         av1_crf: int = DEFAULT_AV1_CRF,
         av1_preset: int = DEFAULT_AV1_PRESET,
+        *,
+        keyframe_interval: int | None = None,
+        faststart: bool = False,
     ) -> None:
         """Write bgr24 frames to `output_path` as mp4/av1/yuv420p.
 
@@ -164,6 +184,15 @@ class FFmpegVideoWriter:
         while it encoded H.264. They still mean x264's scales and are translated
         forward, so an existing caller keeps the picture it asked for; both are
         deprecated and warn.
+
+        `keyframe_interval` is the largest number of frames from one keyframe to
+        the next, at least 1, which bounds what a seek has to decode. None leaves
+        the encoder's default. `transcode.commands.PLAYBACK_ENCODING` states the
+        interval the playback derivative uses.
+
+        `faststart` moves the `moov` box in front of the media when the writer is
+        closed, so a player can start before it has the whole file. It rewrites
+        the file once, and only an mp4 output accepts it.
         """
         # Set first so __del__ -> close() is safe even if a later line raises:
         # close() reads _closed and _container, so both must exist before the
@@ -179,6 +208,9 @@ class FFmpegVideoWriter:
         if rate <= 0:
             message = f"frame rate must be positive and finite, got {fps}"
             raise MediaProbeError(message)
+        if keyframe_interval is not None and keyframe_interval < 1:
+            message = f"keyframe_interval must be at least 1, got {keyframe_interval}"
+            raise MediaProbeError(message)
         av1_crf, av1_preset = self._resolve_quality(crf, preset, av1_crf, av1_preset)
         self._output_path: Path = Path(output_path).expanduser().resolve()
         self._output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,12 +222,22 @@ class FFmpegVideoWriter:
             "av1_nvenc" if (hwaccel and nvenc_encoder_usable()) else "libsvtav1"
         )
         try:
-            container = av.open(str(self._output_path), mode="w")
+            container = av.open(
+                str(self._output_path),
+                mode="w",
+                container_options={"movflags": "+faststart"} if faststart else None,
+            )
         except (ValueError, av.error.FFmpegError) as exc:
             # av reports an unmappable output format as a builtin ValueError before
             # libav is engaged; runtime failures come through FFmpegError.
             message = f"failed to open {self._output_path} for writing: {exc}"
             raise MediaProbeError(message) from exc
+        if faststart and container.format.name != "mp4":
+            container.close()
+            message = (
+                f"faststart applies to mp4 outputs, not to {self._output_path.name}"
+            )
+            raise MediaProbeError(message)
         stream = container.add_stream(self._encoder_name, rate=rate)
         if not isinstance(stream, VideoStream):
             container.close()
@@ -206,13 +248,16 @@ class FFmpegVideoWriter:
         context.height = height
         context.pix_fmt = "yuv420p"
         if self._encoder_name == "libsvtav1":
-            context.options = {"preset": str(av1_preset), "crf": str(av1_crf)}
+            options = {"preset": str(av1_preset), "crf": str(av1_crf)}
         else:
             # av1_nvenc's scales are its own: cq runs 0-51 and its presets are
             # named. Forwarding SVT-AV1's numbers would land on a different
             # meaning in both fields.
             nvenc_cq = max(0, av1_crf - _X264_TO_AV1_CRF_OFFSET)
-            context.options = {"preset": _NVENC_PRESET, "cq": str(nvenc_cq)}
+            options = {"preset": _NVENC_PRESET, "cq": str(nvenc_cq)}
+        if keyframe_interval is not None:
+            options |= _keyframe_options(self._encoder_name, keyframe_interval)
+        context.options = options
         self._av1_crf: int = av1_crf
         self._av1_preset: int = av1_preset
         self._container = container
